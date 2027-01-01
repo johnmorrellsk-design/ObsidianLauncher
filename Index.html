@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<meta name="theme-color" content="#000000" />
+<meta name="mobile-web-app-capable" content="yes" />
+<title>Obsidian Horology 3D</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #000000; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+
+  /* Minimal floating control pill (hidden in Pure Wallpaper Mode) */
+  #pill {
+    position: fixed; bottom: 20px; right: 20px; z-index: 20;
+    width: 40px; height: 40px; border-radius: 50%;
+    background: rgba(10, 14, 18, 0.72);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(230, 184, 125, 0.35);
+    color: #E6B87D; font-size: 16px;
+    display: grid; place-items: center; cursor: pointer;
+    transition: opacity 0.3s;
+  }
+  #hud {
+    position: fixed; bottom: 70px; right: 16px; z-index: 20;
+    width: 248px; padding: 14px; border-radius: 18px;
+    background: rgba(8, 11, 15, 0.84);
+    backdrop-filter: blur(18px);
+    border: 1px solid rgba(46, 196, 182, 0.32);
+    color: #d6e0ea; display: none; flex-direction: column; gap: 10px;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.9);
+  }
+  #hud.open { display: flex; }
+  .h-title { font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: #E6B87D; }
+  .h-row { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #96a5b4; }
+  input[type="range"] { width: 100%; accent-color: #2EC4B6; }
+  .h-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  button {
+    background: rgba(20, 27, 34, 0.92); color: #dce5ee;
+    border: 1px solid rgba(46, 196, 182, 0.35);
+    border-radius: 9px; padding: 8px 6px; font-size: 11px; cursor: pointer;
+  }
+  button.active { border-color: #E6B87D; color: #E6B87D; background: rgba(230,184,125,0.12); }
+  .clean-mode #pill, .clean-mode #hud { opacity: 0; pointer-events: none; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+
+<div id="pill" title="Controls">⚙</div>
+<div id="hud">
+  <div class="h-title">Obsidian 3-Layer Controls</div>
+  <div class="h-row">
+    <span>Explode 3 Depth Layers: <b id="expTxt">0%</b></span>
+    <input id="expSlider" type="range" min="0" max="100" value="0" />
+  </div>
+  <div class="h-grid">
+    <button id="bWind">Click-Wind</button>
+    <button id="bJump">Jump Hour</button>
+    <button id="bFly">Flyback</button>
+    <button id="bGyro">Gyro Tilt: ON</button>
+    <button id="bClean">Hide UI (2xTap)</button>
+    <button id="bReset">Reset View</button>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// 1. Pure #000000 OLED WebGL2 Renderer
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.5));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.22;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000000);
+
+const camera = new THREE.PerspectiveCamera(34, window.innerWidth / window.innerHeight, 0.1, 60);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.minDistance = 2.6;
+controls.maxDistance = 14.0;
+controls.enablePan = false;
+
+function fitFoldableCamera() {
+  const aspect = window.innerWidth / window.innerHeight;
+  camera.aspect = aspect;
+  // Auto-frames both Z Fold 8 Ultra 21:9 Cover (~0.43) and 10:9 Inner (~1.11)
+  const dist = aspect < 0.65 ? (3.35 / aspect) : 6.4;
+  camera.position.set(0.25, 0.15, Math.min(Math.max(dist, 5.6), 9.2));
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+}
+fitFoldableCamera();
+window.addEventListener('resize', fitFoldableCamera);
+
+// 2. Dark Obsidian HDR Studio Environment Map (Makes Liquid Glass & Metals Pop on #000000)
+const pmrem = new THREE.PMREMGenerator(renderer);
+const envScene = new THREE.Scene();
+envScene.background = new THREE.Color(0x010203);
+const addSoftbox = (w, h, col, mul, pos) => {
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(w, h),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(col).multiplyScalar(mul), side: THREE.DoubleSide })
+  );
+  m.position.set(...pos);
+  m.lookAt(0, 0, 0);
+  envScene.add(m);
+};
+addSoftbox(9, 1.5, 0x2EC4B6, 6.0, [0, 5.8, 2.2]);     // Cyan under-lintel / top key
+addSoftbox(7, 1.2, 0x4EA8DE, 4.5, [0, 2.8, -5.5]);    // Rear teal subsurface rim
+addSoftbox(1.3, 9, 0xE6B87D, 6.8, [-5.6, 0.4, 2.0]);  // Left warm champagne gold rim
+addSoftbox(1.3, 9, 0xE6B87D, 6.8, [5.6, 0.4, 2.0]);   // Right warm champagne gold rim
+addSoftbox(5, 0.6, 0xffffff, 4.6, [0, 4.0, 5.2]);     // Crisp white sapphire specular
+scene.environment = pmrem.fromScene(envScene, 0.02).texture;
+pmrem.dispose();
+
+// Subsurface & Grazing Lights
+const cyanKey = new THREE.PointLight(0x2EC4B6, 11, 12, 1.4);
+cyanKey.position.set(0, 1.25, 0.35);
+const tealCore = new THREE.PointLight(0x4EA8DE, 6.5, 9, 1.5);
+tealCore.position.set(0, -0.2, 0.15);
+const goldLeft = new THREE.SpotLight(0xE6B87D, 20, 20, Math.PI / 4, 0.65);
+goldLeft.position.set(-4.4, 1.3, 3.6);
+const goldRight = new THREE.SpotLight(0xE6B87D, 20, 20, Math.PI / 4, 0.65);
+goldRight.position.set(4.4, 1.0, 3.6);
+scene.add(cyanKey, tealCore, goldLeft, goldRight);
+
+// 3. PBR Materials
+const liquidGlassMat = new THREE.MeshPhysicalMaterial({
+  color: 0x070e13, metalness: 0.0, roughness: 0.028,
+  transmission: 0.93, ior: 1.54, thickness: 1.45,
+  attenuationColor: new THREE.Color(0x09282e), attenuationDistance: 1.45,
+  clearcoat: 1.0, clearcoatRoughness: 0.016,
+  iridescence: 0.32, iridescenceIOR: 1.38, envMapIntensity: 1.85
+});
+const sapphireMat = new THREE.MeshPhysicalMaterial({
+  color: 0x04070a, roughness: 0.012,
+  transmission: 0.96, ior: 1.77, thickness: 0.45,
+  attenuationColor: new THREE.Color(0x07161c), attenuationDistance: 2.0,
+  clearcoat: 1.0, envMapIntensity: 2.2
+});
+const rhodiumMat = new THREE.MeshStandardMaterial({ color: 0x29333d, metalness: 0.95, roughness: 0.22, envMapIntensity: 1.5 });
+const obsidianMat = new THREE.MeshStandardMaterial({ color: 0x0c1116, metalness: 0.88, roughness: 0.28, envMapIntensity: 1.3 });
+const goldMat = new THREE.MeshStandardMaterial({ color: 0xE6B87D, metalness: 0.97, roughness: 0.19, envMapIntensity: 1.65 });
+const cyanSteelMat = new THREE.MeshStandardMaterial({ color: 0x2EC4B6, metalness: 0.86, roughness: 0.18, emissive: 0x0b3631, emissiveIntensity: 0.6 });
+const rubyMat = new THREE.MeshPhysicalMaterial({ color: 0xd91e48, roughness: 0.05, transmission: 0.72, ior: 1.77, thickness: 0.15, emissive: 0x420514 });
+
+// 4. Procedural 3D Gear & Star Builders (Clean CW hole winding)
+function makeGear(teeth, outerR, depth, spokes, mat, jewel = true) {
+  const shape = new THREE.Shape();
+  const rootR = outerR * 0.84, step = (Math.PI * 2) / teeth;
+  for (let i = 0; i < teeth; i++) {
+    const a0 = i * step, a1 = a0 + step * 0.22, a2 = a0 + step * 0.34, a3 = a0 + step * 0.66, a4 = a0 + step * 0.78;
+    const x0 = Math.cos(a0)*rootR, y0 = Math.sin(a0)*rootR;
+    if (i === 0) shape.moveTo(x0, y0); else shape.lineTo(x0, y0);
+    shape.lineTo(Math.cos(a1)*rootR, Math.sin(a1)*rootR);
+    shape.lineTo(Math.cos(a2)*outerR, Math.sin(a2)*outerR);
+    shape.lineTo(Math.cos(a3)*outerR, Math.sin(a3)*outerR);
+    shape.lineTo(Math.cos(a4)*rootR, Math.sin(a4)*rootR);
+  }
+  shape.closePath();
+
+  if (spokes > 0) {
+    const innerHub = outerR * 0.27, rimIn = outerR * 0.69, sStep = (Math.PI * 2) / spokes;
+    for (let s = 0; s < spokes; s++) {
+      const a0 = s * sStep + 0.17, a1 = (s + 1) * sStep - 0.17;
+      const hole = new THREE.Path();
+      hole.absarc(0, 0, rimIn, a1, a0, true);
+      hole.absarc(0, 0, innerHub, a0, a1, false);
+      hole.closePath();
+      shape.holes.push(hole);
+    }
+  } else {
+    const hole = new THREE.Path();
+    hole.absarc(0, 0, outerR * 0.13, 0, Math.PI * 2, true);
+    shape.holes.push(hole);
+  }
+
+  const geo = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: true, bevelThickness: 0.011, bevelSize: 0.009, bevelSegments: 2 });
+  geo.translate(0, 0, -depth / 2);
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(geo, mat));
+  if (jewel) {
+    const chaton = new THREE.Mesh(new THREE.CylinderGeometry(outerR*0.13, outerR*0.13, depth*1.5, 20), goldMat);
+    chaton.rotation.x = Math.PI / 2;
+    const ruby = new THREE.Mesh(new THREE.CylinderGeometry(outerR*0.08, outerR*0.08, depth*1.7, 16), rubyMat);
+    ruby.rotation.x = Math.PI / 2;
+    g.add(chaton, ruby);
+  }
+  return g;
+}
+
+function makeStar(points, outerR, innerR, depth, mat) {
+  const s = new THREE.Shape(), step = Math.PI / points;
+  for (let i = 0; i < points * 2; i++) {
+    const r = i % 2 === 0 ? outerR : innerR, a = i * step;
+    if (i === 0) s.moveTo(Math.cos(a)*r, Math.sin(a)*r); else s.lineTo(Math.cos(a)*r, Math.sin(a)*r);
+  }
+  s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, { depth, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.008 });
+  geo.translate(0, 0, -depth / 2);
+  return new THREE.Mesh(geo, mat);
+}
+
+// 5. Build 3 Z-Depth Layers
+const rootRig = new THREE.Group();
+scene.add(rootRig);
+const layerBack = new THREE.Group();
+const layerMid  = new THREE.Group();
+const layerFront = new THREE.Group();
+rootRig.add(layerBack, layerMid, layerFront);
+
+// LAYER -Z3 (Mainplate, Clicky Ratchet, Geneva Stopwork, Retrograde, Moonphase)
+const plateRing = new THREE.Mesh(new THREE.RingGeometry(0.86, 1.24, 64), obsidianMat);
+plateRing.position.z = -0.04;
+layerBack.add(plateRing);
+
+for (let i = 0; i < 8; i++) {
+  const a = (i / 8) * Math.PI * 2;
+  const screw = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.03, 12), cyanSteelMat);
+  screw.rotation.x = Math.PI / 2;
+  screw.position.set(Math.cos(a) * 1.06, Math.sin(a) * 1.06, -0.02);
+  layerBack.add(screw);
+}
+
+const ratchet = makeGear(28, 0.36, 0.05, 0, rhodiumMat);
+ratchet.position.set(-0.56, 0.56, 0.02);
+const pawlGroup = new THREE.Group();
+pawlGroup.position.set(-0.22, 0.88, 0.03);
+const pawlArm = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.045, 0.04), cyanSteelMat);
+pawlArm.position.x = -0.11;
+pawlGroup.add(pawlArm);
+const geneva = makeStar(5, 0.24, 0.13, 0.045, goldMat);
+geneva.position.set(-0.82, 0.14, 0.03);
+
+const retroArc = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.48, 36, 1, Math.PI * 1.05, Math.PI * 0.66), cyanSteelMat);
+retroArc.position.set(-0.42, -0.58, 0.02);
+const retroPivot = new THREE.Group();
+retroPivot.position.set(-0.42, -0.58, 0.05);
+const retroNeedle = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.024, 0.025), goldMat);
+retroNeedle.position.x = 0.20;
+retroPivot.add(retroNeedle);
+
+const moonGroup = new THREE.Group();
+moonGroup.position.set(0.62, 0.56, 0.0);
+moonGroup.add(
+  new THREE.Mesh(new THREE.SphereGeometry(0.21, 32, 32, 0, Math.PI), obsidianMat),
+  new THREE.Mesh(new THREE.SphereGeometry(0.21, 32, 32, Math.PI, Math.PI), goldMat)
+);
+layerBack.add(ratchet, pawlGroup, geneva, retroArc, retroPivot, moonGroup);
+
+// LAYER -Z2 (Gear Train, Jumping Hour Star, 4 Hz Escapement & Helical Hairspring)
+const centerGear = makeGear(48, 0.62, 0.055, 6, rhodiumMat);
+const thirdGear  = makeGear(32, 0.34, 0.05, 5, goldMat);
+thirdGear.position.set(0.54, 0.04, 0.03);
+const fourthGear = makeGear(36, 0.32, 0.05, 5, rhodiumMat);
+fourthGear.position.set(-0.56, -0.22, 0.04);
+
+const jumpStar = makeStar(12, 0.26, 0.16, 0.05, goldMat);
+jumpStar.position.set(0.76, -0.34, 0.05);
+const jumperArm = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.03, 0.03), cyanSteelMat);
+jumperArm.position.set(0.95, -0.14, 0.06);
+jumperArm.rotation.z = 0.65;
+
+const escapeWheel = makeGear(15, 0.22, 0.045, 5, goldMat);
+escapeWheel.position.set(0.32, -0.68, 0.05);
+const palletFork = new THREE.Group();
+palletFork.position.set(0.14, -0.78, 0.06);
+palletFork.add(new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.026, 0.03), rhodiumMat));
+
+const balanceGroup = new THREE.Group();
+balanceGroup.position.set(-0.08, -0.86, 0.07);
+balanceGroup.add(
+  new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.026, 16, 48), goldMat),
+  new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.032, 0.025), rhodiumMat)
+);
+for (let s = 0; s < 8; s++) {
+  const a = (s / 8) * Math.PI * 2;
+  const screw = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.05, 8), goldMat);
+  screw.position.set(Math.cos(a) * 0.27, Math.sin(a) * 0.27, 0);
+  screw.rotation.z = a + Math.PI / 2;
+  balanceGroup.add(screw);
+}
+
+const helixPts = [];
+for (let i = 0; i <= 110; i++) {
+  const t = i / 110, a = t * Math.PI * 8.5, r = 0.03 + t * 0.14;
+  helixPts.push(new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, t * 0.045));
+}
+const hairspring = new THREE.Mesh(
+  new THREE.TubeGeometry(new THREE.CatmullRomCurve3(helixPts), 120, 0.007, 6, false), cyanSteelMat
+);
+hairspring.position.set(-0.08, -0.86, 0.08);
+layerMid.add(centerGear, thirdGear, fourthGear, jumpStar, jumperArm, escapeWheel, palletFork, balanceGroup, hairspring);
+
+// LAYER -Z1 / 0 (Liquid Obsidian Glass Temple Frame, Knot, Gyrotourbillon & Sapphire Iris)
+const lintel = new THREE.Mesh(new THREE.BoxGeometry(3.3, 0.34, 0.44), liquidGlassMat);
+lintel.position.set(0, 1.56, 0.08);
+const pedestal = new THREE.Mesh(new THREE.BoxGeometry(3.3, 0.36, 0.48), liquidGlassMat);
+pedestal.position.set(0, -1.56, 0.08);
+const colL = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.20, 2.78, 28), liquidGlassMat);
+colL.position.set(-1.32, 0, 0.08);
+const colR = colL.clone(); colR.position.x = 1.32;
+
+const capGeo = new THREE.BoxGeometry(0.52, 0.14, 0.48);
+[[-1.32, 1.34], [1.32, 1.34], [-1.32, -1.34], [1.32, -1.34]].forEach(([x, y]) => {
+  const c = new THREE.Mesh(capGeo, liquidGlassMat);
+  c.position.set(x, y, 0.08);
+  layerFront.add(c);
+});
+
+const knot1 = new THREE.Mesh(new THREE.TorusGeometry(1.18, 0.095, 28, 96), liquidGlassMat);
+knot1.rotation.set(0.32, -0.24, 0);
+const knot2 = new THREE.Mesh(new THREE.TorusGeometry(1.04, 0.085, 28, 96), liquidGlassMat);
+knot2.rotation.set(-0.35, 0.28, 0.4);
+
+const gyroOuter = new THREE.Group();
+const gyroMid   = new THREE.Group();
+const gyroInner = new THREE.Group();
+gyroOuter.add(new THREE.Mesh(new THREE.TorusGeometry(0.86, 0.032, 20, 72), rhodiumMat));
+gyroMid.add(new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.028, 20, 72), goldMat));
+gyroInner.add(new THREE.Mesh(new THREE.TorusGeometry(0.58, 0.026, 20, 72), liquidGlassMat));
+gyroOuter.add(gyroMid); gyroMid.add(gyroInner);
+
+const goldBezel = new THREE.Mesh(new THREE.TorusGeometry(0.43, 0.035, 24, 64), goldMat);
+goldBezel.position.z = 0.22;
+
+const irisBlades = [];
+const irisGroup = new THREE.Group();
+irisGroup.position.z = 0.16;
+for (let i = 0; i < 12; i++) {
+  const blade = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.11, 0.014), obsidianMat);
+  blade.userData.baseAngle = (i / 12) * Math.PI * 2;
+  irisBlades.push(blade); irisGroup.add(blade);
+}
+
+// Chapter Ring Hour Markers
+for (let i = 0; i < 12; i++) {
+  const a = (i / 12) * Math.PI * 2;
+  const tick = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.045, 0.012), goldMat);
+  tick.position.set(Math.cos(a) * 0.37, Math.sin(a) * 0.37, 0.21);
+  tick.rotation.z = a - Math.PI / 2;
+  layerFront.add(tick);
+}
+
+const handHour = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.24, 0.018), goldMat);
+handHour.geometry.translate(0, 0.09, 0); handHour.position.z = 0.23;
+const handMin = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.35, 0.016), rhodiumMat);
+handMin.geometry.translate(0, 0.14, 0); handMin.position.z = 0.245;
+const handSec = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.38, 0.012), cyanSteelMat);
+handSec.geometry.translate(0, 0.15, 0); handSec.position.z = 0.26;
+
+const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.14, 32, 24), obsidianMat);
+pupil.scale.set(1, 1, 0.45); pupil.position.z = 0.22;
+const dome = new THREE.Mesh(new THREE.SphereGeometry(0.41, 48, 32, 0, Math.PI * 2, 0, Math.PI * 0.42), sapphireMat);
+dome.rotation.x = Math.PI / 2; dome.position.z = 0.12;
+
+layerFront.add(lintel, pedestal, colL, colR, knot1, knot2, gyroOuter, goldBezel, irisGroup, handHour, handMin, handSec, pupil, dome);
+
+// Specular OLED Floor Plane
+const floor = new THREE.Mesh(
+  new THREE.CircleGeometry(4.6, 64),
+  new THREE.MeshPhysicalMaterial({ color: 0x020304, metalness: 0.92, roughness: 0.14, clearcoat: 1.0 })
+);
+floor.rotation.x = -Math.PI / 2; floor.position.y = -1.78;
+scene.add(floor);
+
+// 6. Gyroscope + Touch Haptics + Interactive Controls
+let gyroEnabled = true, baseBeta = null, baseGamma = null, tiltX = 0, tiltY = 0;
+let explodeTarget = 0, explodeCurr = 0, windImp = 0, jumpTarget = 0, jumpVel = 0, retroTimer = 0;
+
+function buzz(ms = 12) { if (navigator.vibrate) navigator.vibrate(ms); }
+
+window.addEventListener('deviceorientation', (e) => {
+  if (!gyroEnabled || e.beta === null || e.gamma === null) return;
+  if (baseBeta === null) { baseBeta = e.beta; baseGamma = e.gamma; }
+  const tx = THREE.MathUtils.clamp((e.gamma - baseGamma) / 28, -1, 1);
+  const ty = THREE.MathUtils.clamp((e.beta - baseBeta) / 28, -1, 1);
+  tiltX += 0.12 * (tx - tiltX);
+  tiltY += 0.12 * (ty - tiltY);
+});
+
+const pill = document.getElementById('pill'), hud = document.getElementById('hud');
+pill.onclick = () => hud.classList.toggle('open');
+document.getElementById('expSlider').oninput = (e) => {
+  explodeTarget = e.target.value / 100;
+  document.getElementById('expTxt').textContent = `${e.target.value}%`;
+};
+document.getElementById('bWind').onclick = () => { windImp += (Math.PI * 2) / 28 * 3; buzz(14); };
+document.getElementById('bJump').onclick = () => { jumpVel = 1; jumpTarget += Math.PI / 6; buzz(22); };
+document.getElementById('bFly').onclick  = () => { retroTimer = 0.45; buzz(18); };
+document.getElementById('bGyro').onclick = (e) => {
+  gyroEnabled = !gyroEnabled; baseBeta = null; baseGamma = null;
+  if (gyroEnabled && typeof DeviceOrientationEvent?.requestPermission === 'function') {
+    DeviceOrientationEvent.requestPermission().catch(() => {});
+  }
+  e.target.textContent = `Gyro Tilt: ${gyroEnabled ? 'ON' : 'OFF'}`;
+};
+document.getElementById('bClean').onclick = () => {
+  document.body.classList.add('clean-mode');
+  hud.classList.remove('open');
+};
+document.getElementById('bReset').onclick = () => { fitFoldableCamera(); controls.target.set(0,0,0); };
+
+// Double-tap anywhere to toggle Clean OLED Mode; single tap on timepiece winds ratchet!
+let lastTap = 0;
+renderer.domElement.addEventListener('pointerup', (e) => {
+  const now = performance.now();
+  if (now - lastTap < 280) {
+    document.body.classList.toggle('clean-mode');
+  } else {
+    windImp += (Math.PI * 2) / 28 * 1.5;
+    buzz(10);
+  }
+  lastTap = now;
+});
+
+// 7. 120Hz Render Loop
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = clock.getDelta(), t = clock.elapsedTime;
+  const now = new Date();
+  const sec = now.getSeconds() + now.getMilliseconds() / 1000;
+  const min = now.getMinutes() + sec / 60;
+  const hr  = (now.getHours() % 12) + min / 60;
+
+  explodeCurr += (explodeTarget - explodeCurr) * 0.1;
+  layerBack.position.z  = -0.44 - explodeCurr * 1.45;
+  layerMid.position.z   = -0.05;
+  layerFront.position.z =  0.22 + explodeCurr * 1.35;
+
+  // Apply gentle gyroscope 3D parallax tilt so you peek behind the columns
+  rootRig.rotation.y += ((gyroEnabled ? tiltX * 0.34 : 0) - rootRig.rotation.y) * 0.1;
+  rootRig.rotation.x += ((gyroEnabled ? tiltY * 0.28 : 0) - rootRig.rotation.x) * 0.1;
+
+  // 4 Hz (8 beats/sec) Escapement + Balance Wheel + Helical Hairspring
+  const ticks = Math.floor(t * 8), tickPhase = (t * 8) - ticks;
+  const snap = Math.min(1, tickPhase / 0.16), ease = snap * snap * (3 - 2 * snap);
+  escapeWheel.rotation.z = -((ticks - 1 + ease) * ((Math.PI * 2) / 30));
+  palletFork.rotation.z = (ticks % 2 === 0 ? 1 : -1) * 0.11 * (ease * 2 - 1);
+
+  const balOsc = Math.sin(t * Math.PI * 2 * 4);
+  balanceGroup.rotation.z = balOsc * 4.2;
+  hairspring.scale.set(1 + 0.075 * balOsc, 1 + 0.075 * balOsc, 1);
+
+  const qSec = Math.floor(sec * 8) / 8;
+  centerGear.rotation.z = -(min / 60) * Math.PI * 2;
+  thirdGear.rotation.z  = (min / 60) * Math.PI * 2 * 7.5;
+  fourthGear.rotation.z = -(qSec / 60) * Math.PI * 2;
+
+  windImp *= 0.92;
+  ratchet.rotation.z += windImp * 0.18 + dt * 0.05;
+  const tf = ((ratchet.rotation.z / ((Math.PI * 2) / 28)) % 1 + 1) % 1;
+  pawlGroup.rotation.z = tf < 0.85 ? -tf * 0.24 : -(1 - tf) * 1.5;
+  geneva.rotation.z = Math.sin(t * 0.5) * 0.4 + ratchet.rotation.z * 0.2;
+
+  jumpVel *= 0.86;
+  jumpStar.rotation.z += (jumpTarget - jumpStar.rotation.z) * 0.22;
+  jumperArm.rotation.z = 0.65 + jumpVel * 0.22;
+
+  let retroAngle;
+  if (retroTimer > 0) {
+    retroTimer = Math.max(0, retroTimer - dt);
+    const p = 1 - retroTimer / 0.45;
+    retroAngle = (Math.PI * 0.66) * Math.exp(-p * 8) * Math.cos(p * 15);
+  } else if (sec < 0.35) {
+    const p = sec / 0.35;
+    retroAngle = (Math.PI * 0.66) * Math.exp(-p * 8) * Math.cos(p * 15);
+  } else {
+    retroAngle = ((sec - 0.35) / 59.65) * (Math.PI * 0.66);
+  }
+  retroPivot.rotation.z = Math.PI * 1.05 + retroAngle;
+
+  moonGroup.rotation.y = t * 0.18;
+  gyroOuter.rotation.set(t * 0.36, t * 0.14, 0);
+  gyroMid.rotation.set(0, -t * 0.54, t * 0.18);
+  gyroInner.rotation.set(t * 0.22, 0, t * 0.82);
+
+  knot1.rotation.y = -0.24 + Math.sin(t * 0.3) * 0.12 + tiltX * 0.18;
+  knot2.rotation.x = -0.35 + Math.cos(t * 0.25) * 0.12 + tiltY * 0.18;
+
+  const irisOpen = 0.58 + 0.14 * Math.sin(t * 0.9);
+  irisBlades.forEach((b) => {
+    const a = b.userData.baseAngle, r = 0.21 + irisOpen * 0.08;
+    b.position.set(Math.cos(a) * r, Math.sin(a) * r, 0);
+    b.rotation.z = a + (1 - irisOpen) * 0.72;
+  });
+
+  handHour.rotation.z = -(hr / 12) * Math.PI * 2;
+  handMin.rotation.z  = -(min / 60) * Math.PI * 2;
+  handSec.rotation.z  = -(qSec / 60) * Math.PI * 2;
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
